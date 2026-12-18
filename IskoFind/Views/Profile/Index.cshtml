@@ -2,7 +2,8 @@
 @{
     ViewData["Title"] = "My Iskolar Profile";
     var user = Model.CurrentUser;
-    var isAdmin = User.IsInRole("Admin") || User.IsInRole("admin");
+    var hasAdminRole = User.IsInRole("Admin") || User.IsInRole("admin");
+    var isAdmin = Model.IsModerator;
     var initials = string.Concat(
         (user.FullName ?? "PU")
             .Split(' ', StringSplitOptions.RemoveEmptyEntries)
@@ -12,6 +13,7 @@
 
     ViewData["NavUser"] = user;
     ViewData["ActiveNav"] = "profile";
+    ViewData["IsAdmin"] = isAdmin;
     ViewData["CardUser"] = user;
     ViewData["ReturnUrl"] = Url.Action("Index", "Profile");
     ViewData["DetailItems"] = Model.ActivePosts.Concat(Model.ResolvedHandovers).DistinctBy(i => i.ItemId).ToList();
@@ -57,6 +59,12 @@
                                         Moderator
                                     </span>
                                 }
+                                else if (hasAdminRole)
+                                {
+                                    <span class="font-stats px-2.5 py-0.5 rounded-full bg-[#E5B84B] text-[#1D120C] text-[10px] font-bold uppercase tracking-wider">
+                                        Student View Preview
+                                    </span>
+                                }
                             </div>
                             <p class="font-stats text-xs font-bold text-[#4D2612]">
                                 PUP Student ID: <span class="text-[#7A0000]">@user.StudentNumber</span>
@@ -73,13 +81,13 @@
                             Campus: <strong class="text-[#7A0000]">@user.Campus</strong>
                         </span>
 
-                        @if (isAdmin)
+                        @if (hasAdminRole)
                         {
-                            <!-- Moderator Role Switcher (visible only to Admins) -->
+                            <!-- Reversible Admin / Student View Toggle (visible only to Admins) -->
                             <form asp-controller="Profile" asp-action="ToggleModeratorRole" method="post">
                                 <button type="submit"
-                                        class="px-4 py-1.5 rounded-full border-[1.5px] border-[#7A0000] text-xs font-bold transition-colors cursor-pointer bg-[#7A0000] text-white">
-                                    Switch to Student View
+                                        class="px-4 py-1.5 rounded-full border-[1.5px] border-[#7A0000] text-xs font-bold transition-colors cursor-pointer @(isAdmin ? "bg-[#7A0000] text-white hover:bg-[#5C0000]" : "bg-[#E5B84B] text-[#1D120C] hover:bg-[#f5c718]")">
+                                    @(isAdmin ? "Switch to Student View" : "Switch to Admin View")
                                 </button>
                             </form>
                         }

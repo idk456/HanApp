@@ -55,7 +55,7 @@ namespace IskoFind.Controllers
                 return RedirectToAction("Index", "Home");
             }
 
-            var isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+            var isModerator = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user);
 
             IQueryable<Conversation> convQuery = _dbContext.Conversations
                 .Include(c => c.Item)
@@ -141,7 +141,7 @@ namespace IskoFind.Controllers
                 return NotFound();
             }
 
-            var isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+            var isModerator = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user);
             var isAuthorized = isModerator ||
                                claim.ClaimantId == user.Id ||
                                claim.FinderId == user.Id ||
@@ -384,7 +384,7 @@ namespace IskoFind.Controllers
                 return RedirectToAction("Index");
             }
 
-            var isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+            var isModerator = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user);
             var isParticipant = conv.Participants.Any(p => p.UserId == user.Id);
             if (!isParticipant && !isModerator)
             {
@@ -438,7 +438,7 @@ namespace IskoFind.Controllers
 
             if (conv == null) return RedirectToAction("Index");
 
-            var isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+            var isModerator = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user);
             if (!conv.Participants.Any(p => p.UserId == user.Id) && !isModerator)
             {
                 TempData["ToastError"] = "You are not authorized to submit verification on this thread.";
@@ -565,7 +565,7 @@ namespace IskoFind.Controllers
 
             if (conv == null) return RedirectToAction("Index");
 
-            var isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+            var isModerator = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user);
             var isParticipant = conv.Participants.Any(p => p.UserId == user.Id);
             if (!isParticipant && !isModerator)
             {
@@ -722,7 +722,7 @@ namespace IskoFind.Controllers
 
             if (conv == null) return RedirectToAction("Index");
 
-            var isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+            var isModerator = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user);
             if (!conv.Participants.Any(p => p.UserId == user.Id) && !isModerator)
             {
                 TempData["ToastError"] = "You are not authorized to escalate this thread.";

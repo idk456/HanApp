@@ -3,6 +3,7 @@ using System.Security.Claims;
 using IskoFind.Data;
 using IskoFind.Models.Entities;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -15,6 +16,9 @@ namespace IskoFind.Services
     public static class PupAuthHelper
     {
         public const string SessionKeyUserId = "IskoFind_UserId";
+        public const string SessionKeyViewMode = "IskoFind_ViewMode";
+        public const string ViewModeStudent = "student";
+        public const string ViewModeAdmin = "admin";
         public const string PupStudentDomain = "@iskolarngbayan.pup.edu.ph";
         public const string PlaceholderClientId = "00000000-0000-0000-0000-000000000000";
 
@@ -144,6 +148,27 @@ namespace IskoFind.Services
             }
 
             return "found";
+        }
+
+        public static bool IsStudentPreviewMode(HttpContext? httpContext)
+        {
+            var session = httpContext?.Features.Get<ISessionFeature>()?.Session;
+            if (session == null) return false;
+
+            var mode = session.GetString(SessionKeyViewMode);
+            return string.Equals(mode, ViewModeStudent, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static async Task<bool> IsEffectiveAdminViewAsync(
+            HttpContext? httpContext,
+            UserManager<ApplicationUser> userManager,
+            ApplicationUser? user)
+        {
+            if (user == null || user.IsSuspended) return false;
+            var isRealAdmin = await userManager.IsInRoleAsync(user, RoleAdmin);
+            if (!isRealAdmin) return false;
+
+            return !IsStudentPreviewMode(httpContext);
         }
 
         public static async Task EnsureRolesExistAsync(RoleManager<IdentityRole> roleManager)

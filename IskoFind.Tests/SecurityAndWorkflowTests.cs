@@ -6,6 +6,7 @@ using IskoFind.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Metadata.Profiles.Exif;
@@ -714,5 +715,105 @@ public class SecurityAndWorkflowTests
         var foundRecord = Assert.Single(foundConv.Claims);
         Assert.Equal(poster.Id, foundRecord.ClaimantId);
         Assert.Equal(actor.Id, foundRecord.FinderId);
+    }
+
+    [Fact]
+    public async Task SeedDataHelper_RestoresPrimaryAdminRole_KeepsClaimantStudentOnly_AndAvoidsDuplicates()
+    {
+        using var env = new TestEnvironment();
+
+        // Simulate existing HanAppDb accounts:
+        // 1) testemail accidentally downgraded (isAdmin: false)
+        // 2) claimant.test accidentally given Admin (isAdmin: true)
+        var primary = await env.CreateUserAsync(
+            SeedDataHelper.PrimaryAdminEmail,
+            "Primary Admin",
+            studentNumber: "2023-00001-MN-0",
+            isAdmin: false,
+            password: "PrimaryPassword123!");
+
+        var claimant = await env.CreateUserAsync(
+            SeedDataHelper.SecondaryStandardEmail,
+            "Juan Dela Cruz (Test Claimant)",
+            studentNumber: "2023-00002-MN-0",
+            isAdmin: true,
+            password: "TestClaimant123!");
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["HanappSeed:Email"] = SeedDataHelper.PrimaryAdminEmail,
+                ["HanappSeed:Password"] = "PrimaryPassword123!",
+                ["HanappSeed:MakeAdmin"] = "false", // Even if omitted/false, PrimaryAdminEmail must stay Admin
+                ["HanappSeed:SecondaryUser:Email"] = SeedDataHelper.SecondaryStandardEmail,
+                ["HanappSeed:SecondaryUser:Password"] = "TestClaimant123!",
+                ["HanappSeed:SecondaryUser:FullName"] = "Juan Dela Cruz (Test Claimant)",
+                ["HanappSeed:SecondaryUser:StudentNumber"] = "2023-00002-MN-0"
+            })
+            .Build();
+
+        // Run twice to ensure idempotency and no duplicates
+        await SeedDataHelper.ReconcileAndSeedAsync(
+            env.DbContext, env.UserManager, env.RoleManager, config, isDevelopment: true);
+        await SeedDataHelper.ReconcileAndSeedAsync(
+            env.DbContext, env.UserManager, env.RoleManager, config, isDevelopment: false);
+
+        Assert.Equal(1, await env.DbContext.Users.CountAsync(u => u.Email == SeedDataHelper.PrimaryAdminEmail));
+        Assert.Equal(1, await env.DbContext.Users.CountAsync(u => u.Email == SeedDataHelper.SecondaryStandardEmail));
+
+        Assert.True(await env.UserManager.IsInRoleAsync(primary, PupAuthHelper.RoleAdmin));
+        Assert.True(await env.UserManager.IsInRoleAsync(primary, PupAuthHelper.RoleStudent));
+
+        Assert.False(await env.UserManager.IsInRoleAsync(claimant, PupAuthHelper.RoleAdmin));
+        Assert.True(await env.UserManager.IsInRoleAsync(claimant, PupAuthHelper.RoleStudent));
+
+        // Verify navbar partial gates Admin Console behind isAdmin
+        var navbarPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "..", "..", "..", "..", "IskoFind", "Views", "Shared", "_AppNavbar.cshtml"));
+        var navbarContent = File.ReadAllText(navbarPath);
+        Assert.Contains("@if (isAdmin)", navbarContent, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ProfileController_ToggleModeratorRole_ReversiblySwitchesSessionViewMode_WhileKeepingDbAdminRoleIntact()
+    {
+        using var env = new TestEnvironment();
+        var adminUser = await env.CreateUserAsync(
+            "admin.toggle@iskolarngbayan.pup.edu.ph",
+            "Admin User",
+            studentNumber: "2023-00003-MN-0",
+            isAdmin: true,
+            password: "AdminPassword123!");
+
+        var profileCtrl = new ProfileController(env.DbContext, env.UserManager, env.RoleManager, env.WebHostEnvironment);
+        TestEnvironment.AttachHttpContext(profileCtrl, adminUser, isAdmin: true);
+
+        // 1. Admin switches to Student view -> persisted in Session, DB Admin role remains intact
+        var toStudent = await profileCtrl.ToggleModeratorRole();
+        var redirect1 = Assert.IsType<RedirectToActionResult>(toStudent);
+        Assert.Equal(nameof(ProfileController.Index), redirect1.ActionName);
+        Assert.True(PupAuthHelper.IsStudentPreviewMode(profileCtrl.HttpContext));
+        Assert.True(await env.UserManager.IsInRoleAsync(adminUser, PupAuthHelper.RoleAdmin));
+        Assert.False(await PupAuthHelper.IsEffectiveAdminViewAsync(profileCtrl.HttpContext, env.UserManager, adminUser));
+
+        // 2. While in Student preview mode, AdminController is blocked for that session
+        var adminCtrl = new AdminController(env.DbContext, env.UserManager, env.RoleManager, env.WebHostEnvironment);
+        adminCtrl.ControllerContext = new ControllerContext { HttpContext = profileCtrl.HttpContext };
+        adminCtrl.TempData = profileCtrl.TempData;
+        adminCtrl.Url = profileCtrl.Url;
+        var blockedAdminRes = await adminCtrl.Index();
+        var blockedRedirect = Assert.IsType<RedirectToActionResult>(blockedAdminRes);
+        Assert.Equal("Home", blockedRedirect.ControllerName);
+
+        // 3. Admin switches back to Admin view -> effective Admin view and AdminController access restored
+        var toAdmin = await profileCtrl.ToggleModeratorRole();
+        var redirect2 = Assert.IsType<RedirectToActionResult>(toAdmin);
+        Assert.Equal(nameof(ProfileController.Index), redirect2.ActionName);
+        Assert.False(PupAuthHelper.IsStudentPreviewMode(profileCtrl.HttpContext));
+        Assert.True(await PupAuthHelper.IsEffectiveAdminViewAsync(profileCtrl.HttpContext, env.UserManager, adminUser));
+
+        var allowedAdminRes = await adminCtrl.Index();
+        Assert.IsType<ViewResult>(allowedAdminRes);
     }
 }

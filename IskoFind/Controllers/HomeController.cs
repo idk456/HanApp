@@ -182,7 +182,7 @@ namespace IskoFind.Controllers
                     .OrderByDescending(c => c.CreatedAt)
                     .ToListAsync();
 
-                isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+                isModerator = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user);
             }
 
             var vm = new DashboardViewModel
@@ -411,7 +411,7 @@ namespace IskoFind.Controllers
                 SavedItemIds = savedItems.Select(i => i.ItemId).ToHashSet(),
                 CampusLocations = await GetActiveLocationsAsync(),
                 UnreadMessagesCount = await GetUnreadCountAsync(user.Id),
-                IsModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin)
+                IsModerator = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user)
             };
 
             return View(vm);
@@ -486,7 +486,7 @@ namespace IskoFind.Controllers
                 Time = phNow.ToString("HH:mm"),
                 CampusLocations = await GetActiveLocationsAsync(),
                 UnreadMessagesCount = await GetUnreadCountAsync(user.Id),
-                IsModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin)
+                IsModerator = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user)
             };
 
             return View(vm);
@@ -552,7 +552,7 @@ namespace IskoFind.Controllers
                 vm.CurrentUser = user;
                 vm.CampusLocations = activeLocations;
                 vm.UnreadMessagesCount = await GetUnreadCountAsync(user.Id);
-                vm.IsModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+                vm.IsModerator = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user);
                 TempData["ToastError"] = "Please fill in all required fields with valid values before submitting.";
                 return View(vm);
             }
@@ -685,7 +685,7 @@ namespace IskoFind.Controllers
                 return RedirectToAction("Index");
             }
 
-            var isAdmin = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+            var isAdmin = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user);
             var isOwnerOrParty = item.UserId == user.Id ||
                                  item.Claims.Any(c => (c.ClaimantId == user.Id || c.FinderId == user.Id) && c.Status == "Approved");
 

@@ -42,6 +42,7 @@ public class AccountController : Controller
     public async Task<IActionResult> Logout()
     {
         HttpContext.Session.Remove(PupAuthHelper.SessionKeyUserId);
+        HttpContext.Session.Remove(PupAuthHelper.SessionKeyViewMode);
 
         await HttpContext.SignOutAsync(
             CookieAuthenticationDefaults.AuthenticationScheme);

@@ -41,8 +41,8 @@ namespace IskoFind.Controllers
 
             if (user == null || user.IsSuspended) return null;
 
-            var isAdmin = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
-            return isAdmin ? user : null;
+            var isEffectiveAdmin = await PupAuthHelper.IsEffectiveAdminViewAsync(HttpContext, _userManager, user);
+            return isEffectiveAdmin ? user : null;
         }
 
         private async Task<int> GetUnreadCountAsync(string userId)

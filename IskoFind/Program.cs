@@ -340,11 +340,8 @@ builder.Services.AddAuthentication(options =>
 });
 
 var app = builder.Build();
-// Development-only local account seeding
-if (app.Environment.IsDevelopment())
-{
-    await SeedLocalAccountsAsync(app.Services, builder.Configuration);
-}
+// Reconcile seeded roles (and create Development-only local accounts when configured).
+await SeedLocalAccountsAsync(app.Services, builder.Configuration, app.Environment.IsDevelopment());
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Home/Error");
@@ -378,140 +375,39 @@ app.Run();
 
 static async Task SeedLocalAccountsAsync(
     IServiceProvider services,
-    IConfiguration configuration)
+    IConfiguration configuration,
+    bool isDevelopment)
 {
     using var scope = services.CreateScope();
+    var logger = scope.ServiceProvider
+        .GetRequiredService<ILoggerFactory>()
+        .CreateLogger("StartupSeed");
 
-    var userManager = scope.ServiceProvider
-        .GetRequiredService<UserManager<ApplicationUser>>();
-
-    var roleManager = scope.ServiceProvider
-        .GetRequiredService<RoleManager<IdentityRole>>();
-
-    // Ensure Student and Admin roles exist.
-    await PupAuthHelper.EnsureRolesExistAsync(roleManager);
-
-    var primaryEmail = configuration["HanappSeed:Email"];
-    var primaryPassword = configuration["HanappSeed:Password"];
-    if (!string.IsNullOrWhiteSpace(primaryEmail) &&
-        !string.IsNullOrWhiteSpace(primaryPassword))
+    try
     {
-        var makeAdmin = bool.TryParse(
-            configuration["HanappSeed:MakeAdmin"],
-            out var enabled) && enabled;
+        var dbContext = scope.ServiceProvider
+            .GetRequiredService<ApplicationDbContext>();
+        var userManager = scope.ServiceProvider
+            .GetRequiredService<UserManager<ApplicationUser>>();
+        var roleManager = scope.ServiceProvider
+            .GetRequiredService<RoleManager<IdentityRole>>();
 
-        await SeedSingleLocalAccountAsync(
+        await SeedDataHelper.ReconcileAndSeedAsync(
+            dbContext,
             userManager,
-            primaryEmail,
-            primaryPassword,
-            configuration["HanappSeed:FullName"],
-            configuration["HanappSeed:StudentNumber"],
-            makeAdmin: makeAdmin);
+            roleManager,
+            configuration,
+            isDevelopment,
+            logger);
+
+        logger.LogInformation("Startup account and role reconciliation completed.");
     }
-
-    var secondaryEmail = configuration["HanappSeed:SecondaryUser:Email"];
-    var secondaryPassword = configuration["HanappSeed:SecondaryUser:Password"];
-    if (!string.IsNullOrWhiteSpace(secondaryEmail) &&
-        !string.IsNullOrWhiteSpace(secondaryPassword))
+    catch (Exception ex)
     {
-        await SeedSingleLocalAccountAsync(
-            userManager,
-            secondaryEmail,
-            secondaryPassword,
-            configuration["HanappSeed:SecondaryUser:FullName"],
-            configuration["HanappSeed:SecondaryUser:StudentNumber"],
-            makeAdmin: false);
-    }
-
-    Console.WriteLine("Local account seeding completed.");
-}
-
-static async Task SeedSingleLocalAccountAsync(
-    UserManager<ApplicationUser> userManager,
-    string email,
-    string password,
-    string? fullName,
-    string? studentNumber,
-    bool makeAdmin)
-{
-    var user = await userManager.FindByEmailAsync(email);
-
-    if (user == null)
-    {
-        var resolvedName = string.IsNullOrWhiteSpace(fullName) ? email : fullName.Trim();
-        user = new ApplicationUser
+        logger.LogError(ex, "Startup account and role reconciliation failed.");
+        if (isDevelopment)
         {
-            UserName = email,
-            Email = email,
-            EmailConfirmed = true,
-            FullName = resolvedName,
-            StudentNumber = string.IsNullOrWhiteSpace(studentNumber) ? null : studentNumber.Trim(),
-            Campus = "PUP Sta. Mesa (Main Campus)",
-            College = "Polytechnic University of the Philippines",
-            ProgramYear = "PUP Iskolar",
-            AvatarUrl = $"https://api.dicebear.com/7.x/avataaars/svg?seed={Uri.EscapeDataString(resolvedName)}",
-            IsSuspended = false,
-            CreatedAt = DateTime.UtcNow
-        };
-
-        var result = await userManager.CreateAsync(user, password);
-        if (!result.Succeeded)
-        {
-            throw new Exception(string.Join(
-                "; ",
-                result.Errors.Select(e => e.Description)));
+            throw;
         }
-
-        Console.WriteLine($"Created local account: {email}");
-    }
-    else if (!await userManager.HasPasswordAsync(user))
-    {
-        var result = await userManager.AddPasswordAsync(user, password);
-        if (!result.Succeeded)
-        {
-            throw new Exception(string.Join(
-                "; ",
-                result.Errors.Select(e => e.Description)));
-        }
-
-        Console.WriteLine($"Added local password to: {email}");
-    }
-
-    // Always ensure the standard Student role.
-    if (!await userManager.IsInRoleAsync(user, PupAuthHelper.RoleStudent))
-    {
-        var result = await userManager.AddToRoleAsync(user, PupAuthHelper.RoleStudent);
-        if (!result.Succeeded)
-        {
-            throw new Exception(string.Join(
-                "; ",
-                result.Errors.Select(e => e.Description)));
-        }
-    }
-
-    var currentlyAdmin = await userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
-    if (makeAdmin && !currentlyAdmin)
-    {
-        var result = await userManager.AddToRoleAsync(user, PupAuthHelper.RoleAdmin);
-        if (!result.Succeeded)
-        {
-            throw new Exception(string.Join(
-                "; ",
-                result.Errors.Select(e => e.Description)));
-        }
-
-        Console.WriteLine($"Granted development Admin role to: {email}");
-    }
-    else if (!makeAdmin && currentlyAdmin)
-    {
-        var result = await userManager.RemoveFromRoleAsync(user, PupAuthHelper.RoleAdmin);
-        if (!result.Succeeded)
-        {
-            throw new Exception(string.Join(
-                "; ",
-                result.Errors.Select(e => e.Description)));
-        }
-
-        Console.WriteLine($"Ensured standard non-moderator permissions for: {email}");
     }
 }

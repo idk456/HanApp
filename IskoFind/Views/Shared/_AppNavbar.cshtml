@@ -1,10 +1,14 @@
 @using IskoFind.Data
 @using IskoFind.Models.Entities
+@using IskoFind.Services
 @inject ApplicationDbContext DbContext
 @{
     var navUser = ViewData["NavUser"] as ApplicationUser;
     var activeNav = (ViewData["ActiveNav"] as string) ?? "feed";
-    var isAdmin = (ViewData["IsAdmin"] as bool?) ?? (User.IsInRole("Admin") || User.IsInRole("admin"));
+    var hasAdminRole = User.IsInRole("Admin") || User.IsInRole("admin");
+    var isStudentPreview = PupAuthHelper.IsStudentPreviewMode(Context);
+    var isAdmin = (ViewData["IsAdmin"] as bool?) ?? (hasAdminRole && !isStudentPreview);
+    var currentUrl = Context.Request.Path + Context.Request.QueryString;
     var unreadCount = (ViewData["UnreadCount"] as int?)
         ?? (navUser != null
             ? DbContext.ConversationParticipants.Count(p => p.UserId == navUser.Id && p.HasUnread)
@@ -27,8 +31,18 @@
                 </div>
             </a>
 
-            <!-- Right Controls: Profile Icon & Hamburger Menu -->
-            <div class="flex items-center gap-4">
+            <!-- Right Controls: Admin View Toggle (Admin only), Profile Icon & Hamburger Menu -->
+            <div class="flex items-center gap-3 sm:gap-4">
+                @if (hasAdminRole && !isAdmin)
+                {
+                    <form asp-controller="Profile" asp-action="ToggleModeratorRole" method="post" class="hidden sm:inline-flex">
+                        <input type="hidden" name="returnUrl" value="@currentUrl" />
+                        <button type="submit"
+                                class="px-3 py-1 rounded-full bg-[#e9bf1d] hover:bg-[#f5c718] text-[#1D120C] text-[11px] font-bold shadow-sm transition-colors cursor-pointer">
+                            Switch to Admin View
+                        </button>
+                    </form>
+                }
                 <a asp-controller="Profile"
                    asp-action="Index"
                    title="My Profile (@navUser.FullName)"
@@ -88,6 +102,17 @@
                            class="w-full min-h-[42px] flex items-center justify-end px-3 py-2 rounded-lg transition-colors @(activeNav == "admin" ? "bg-[#e9bf1d] text-[#1D120C]" : "text-[#e9bf1d] hover:bg-white/10")">
                             Admin Console
                         </a>
+                    }
+
+                    @if (hasAdminRole)
+                    {
+                        <form asp-controller="Profile" asp-action="ToggleModeratorRole" method="post" class="w-full">
+                            <input type="hidden" name="returnUrl" value="@currentUrl" />
+                            <button type="submit"
+                                    class="w-full min-h-[42px] flex items-center justify-end px-3 py-2 rounded-lg text-xs font-bold text-[#e9bf1d] hover:bg-white/10 transition-colors cursor-pointer">
+                                @(isAdmin ? "Switch to Student View" : "Switch to Admin View")
+                            </button>
+                        </form>
                     }
 
                     <div class="w-full border-t border-white/20 my-1"></div>

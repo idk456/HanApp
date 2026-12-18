@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 
 namespace IskoFind.Controllers
 {
@@ -112,24 +113,19 @@ namespace IskoFind.Controllers
                     i => PupAuthHelper.NormalizeItemType(i.ItemType) == "found"),
                 ActiveSubTab = tab,
                 UnreadMessagesCount = unreadCount,
-                IsModerator = await _userManager.IsInRoleAsync(
-                    user, PupAuthHelper.RoleAdmin)
+                IsModerator = await PupAuthHelper.IsEffectiveAdminViewAsync(
+                    HttpContext, _userManager, user)
             };
 
             return View(vm);
         }
 
-        // DEVELOPMENT-ONLY moderator role toggle.
+        // Reversible Admin / Student view toggle persisted in Session (underlying Admin role stays intact).
         [HttpPost]
+        [Authorize(Roles = PupAuthHelper.RoleAdmin)]
         [ValidateAntiForgeryToken]
-        public async Task<IActionResult> ToggleModeratorRole()
+        public async Task<IActionResult> ToggleModeratorRole(string? returnUrl = null)
         {
-            // Never expose this functionality in production.
-            if (!_environment.IsDevelopment())
-            {
-                return NotFound();
-            }
-
             var user = await GetCurrentUserAsync();
 
             if (user == null)
@@ -137,45 +133,36 @@ namespace IskoFind.Controllers
                 return RedirectToAction("Index", "Home");
             }
 
-            await PupAuthHelper.EnsureRolesExistAsync(_roleManager);
-
-            var isModerator = await _userManager.IsInRoleAsync(
+            var isRealAdmin = await _userManager.IsInRoleAsync(
                 user, PupAuthHelper.RoleAdmin);
 
-            // Standard users must never be able to self-escalate to Admin/Moderator.
-            if (!isModerator)
+            // Only accounts with the underlying Admin role can toggle view mode.
+            if (!isRealAdmin)
             {
                 return Forbid();
             }
 
-            var result = await _userManager.RemoveFromRoleAsync(
-                user, PupAuthHelper.RoleAdmin);
-
-            if (!result.Succeeded)
+            var currentlyStudentPreview = PupAuthHelper.IsStudentPreviewMode(HttpContext);
+            if (currentlyStudentPreview)
             {
-                TempData["ToastError"] = string.Join(
-                    "; ",
-                    result.Errors.Select(e => e.Description));
+                HttpContext.Session.SetString(PupAuthHelper.SessionKeyViewMode, PupAuthHelper.ViewModeAdmin);
+                TempData["ToastSuccess"] = "Switched to Admin view.";
             }
             else
             {
-                // Rebuild the authentication principal using the updated database roles.
-                var updatedPrincipal =
-                    await PupAuthHelper.BuildCookiePrincipalAsync(
-                        _userManager,
-                        user);
+                HttpContext.Session.SetString(PupAuthHelper.SessionKeyViewMode, PupAuthHelper.ViewModeStudent);
+                TempData["ToastSuccess"] = "Switched to Student view. Admin controls are hidden for this preview.";
 
-                // Replace the existing authentication cookie.
-                await HttpContext.SignInAsync(
-                    CookieAuthenticationDefaults.AuthenticationScheme,
-                    updatedPrincipal,
-                    new AuthenticationProperties
-                    {
-                        IsPersistent = false,
-                        AllowRefresh = true
-                    });
+                if (!string.IsNullOrWhiteSpace(returnUrl) &&
+                    returnUrl.StartsWith("/Admin", StringComparison.OrdinalIgnoreCase))
+                {
+                    return RedirectToAction("Index", "Home");
+                }
+            }
 
-                TempData["ToastSuccess"] = "Moderator privileges removed.";
+            if (!string.IsNullOrWhiteSpace(returnUrl) && Url.IsLocalUrl(returnUrl))
+            {
+                return LocalRedirect(returnUrl);
             }
 
             return RedirectToAction(nameof(Index));
