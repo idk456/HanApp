@@ -151,6 +151,11 @@
         }
 
         const actionLink = document.getElementById('detail-action-link');
+        actionLink.dataset.hanappPending = '0';
+        actionLink.removeAttribute('aria-disabled');
+        actionLink.onclick = function () {
+            return window.hanappGuardLink ? window.hanappGuardLink(this, 'Opening...') : true;
+        };
         if (item.isOwner || item.status === 'Reunited' || item.status === 'Successfully Returned') {
             actionLink.classList.add('hidden');
         } else {

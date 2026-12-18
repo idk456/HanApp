@@ -271,16 +271,15 @@ public class SecurityAndWorkflowTests
         var lostTabVm = Assert.IsType<DashboardViewModel>(lostTabView.Model);
 
         Assert.Single(lostTabVm.Items); // filtered feed shows only the 1 visible lost item
-        Assert.Equal(2, lostTabVm.FoundItemsCount);
+        Assert.Equal(1, lostTabVm.FoundItemsCount);
         Assert.Equal(1, lostTabVm.LostItemsCount);
-        Assert.Equal(3, lostTabVm.TotalVisibleItemsCount);
+        Assert.Equal(2, lostTabVm.TotalVisibleItemsCount);
         Assert.Equal(1, lostTabVm.ReunitedItemsCount);
 
-        // Recently Added must exclude hiddenItem and be ordered newest-first
-        Assert.Equal(3, lostTabVm.RecentItems.Count);
-        Assert.Equal("Returned Keys", lostTabVm.RecentItems[0].Title);
-        Assert.Equal("Black Wallet", lostTabVm.RecentItems[1].Title);
-        Assert.Equal("foundtest", lostTabVm.RecentItems[2].Title);
+        // Recently Added must exclude hiddenItem and reunitedItem, ordered newest-first
+        Assert.Equal(2, lostTabVm.RecentItems.Count);
+        Assert.Equal("Black Wallet", lostTabVm.RecentItems[0].Title);
+        Assert.Equal("foundtest", lostTabVm.RecentItems[1].Title);
 
         // 4. Delete reunitedItem -> counts and RecentItems update immediately
         env.DbContext.Items.Remove(reunitedItem);
@@ -473,5 +472,247 @@ public class SecurityAndWorkflowTests
         Assert.DoesNotContain("Report Lost Item without Login", content, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Sign in with Microsoft", content, StringComparison.Ordinal);
         Assert.Contains("asp-action=\"Login\"", content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task HomeController_Index_HidesReunitedItemsFromPublicAndActiveFeeds_PreservesReunitedCountAndAdminView()
+    {
+        using var env = new TestEnvironment();
+        var poster = await env.CreateUserAsync("poster@iskolarngbayan.pup.edu.ph", "Poster Iskolar");
+        var admin = await env.CreateUserAsync("admin@iskolarngbayan.pup.edu.ph", "Admin User", isAdmin: true);
+
+        env.DbContext.Items.AddRange(
+            new Item
+            {
+                UserId = poster.Id,
+                ItemType = "found",
+                Title = "Active Umbrella",
+                Category = "Personal",
+                Description = "Blue folding umbrella",
+                IdentifyingFeatures = "Sticker on handle",
+                Location = "Main Building",
+                DateOccurred = DateTime.UtcNow,
+                Status = "Open",
+                ModerationStatus = "Active"
+            },
+            new Item
+            {
+                UserId = poster.Id,
+                ItemType = "lost",
+                Title = "Active Calculator",
+                Category = "Electronics",
+                Description = "Casio scientific calculator",
+                IdentifyingFeatures = "Initials on back",
+                Location = "CEA",
+                DateOccurred = DateTime.UtcNow,
+                Status = "Open",
+                ModerationStatus = "Active"
+            },
+            new Item
+            {
+                UserId = poster.Id,
+                ItemType = "found",
+                Title = "Reunited Wallet",
+                Category = "Wallets",
+                Description = "Brown leather wallet",
+                IdentifyingFeatures = "PUP ID inside",
+                Location = "Lagoon",
+                DateOccurred = DateTime.UtcNow,
+                Status = "Reunited",
+                ModerationStatus = "Active"
+            },
+            new Item
+            {
+                UserId = poster.Id,
+                ItemType = "lost",
+                Title = "Returned Keys",
+                Category = "Keys",
+                Description = "Keychain with 2 keys",
+                IdentifyingFeatures = "Maroon lanyard",
+                Location = "Main Gate",
+                DateOccurred = DateTime.UtcNow,
+                Status = "Successfully Returned",
+                ModerationStatus = "Active"
+            });
+        await env.DbContext.SaveChangesAsync();
+
+        var homeCtrl = new HomeController(
+            env.DbContext,
+            env.UserManager,
+            env.RoleManager,
+            env.WebHostEnvironment,
+            env.Configuration,
+            NullLogger<HomeController>.Instance);
+        TestEnvironment.AttachHttpContext(homeCtrl, user: null);
+
+        foreach (var tab in new[] { "all", "lost", "found", "reunited" })
+        {
+            var res = await homeCtrl.Index(tab: tab);
+            var view = Assert.IsType<ViewResult>(res);
+            var vm = Assert.IsType<DashboardViewModel>(view.Model);
+
+            Assert.DoesNotContain(vm.Items, i => i.Status is "Reunited" or "Successfully Returned");
+            Assert.DoesNotContain(vm.RecentItems, i => i.Status is "Reunited" or "Successfully Returned");
+            Assert.Equal(2, vm.ReunitedItemsCount);
+            Assert.Equal(1, vm.LostItemsCount);
+            Assert.Equal(1, vm.FoundItemsCount);
+            Assert.Equal(2, vm.TotalVisibleItemsCount);
+        }
+
+        // Admin console still retains reunited items for history and audit.
+        var adminCtrl = new AdminController(env.DbContext, env.UserManager, env.RoleManager, env.WebHostEnvironment);
+        TestEnvironment.AttachHttpContext(adminCtrl, admin, isAdmin: true);
+        var adminRes = await adminCtrl.Index();
+        var adminView = Assert.IsType<ViewResult>(adminRes);
+        var adminVm = Assert.IsType<AdminDashboardViewModel>(adminView.Model);
+
+        Assert.Equal(4, adminVm.AllItems.Count);
+        Assert.Equal(2, adminVm.ReunitedItemsCount);
+    }
+
+    [Fact]
+    public async Task StandardNonModeratorUser_CannotAccessAdminOrEscalateRole_AndProfileViewHidesToggle()
+    {
+        using var env = new TestEnvironment();
+        var standardUser = await env.CreateUserAsync(
+            "claimant.test@iskolarngbayan.pup.edu.ph",
+            "Juan Dela Cruz (Test Claimant)",
+            studentNumber: "2023-00002-MN-0",
+            isAdmin: false,
+            password: "TestClaimant123!");
+
+        Assert.True(await env.UserManager.IsInRoleAsync(standardUser, PupAuthHelper.RoleStudent));
+        Assert.False(await env.UserManager.IsInRoleAsync(standardUser, PupAuthHelper.RoleAdmin));
+
+        // 1. AdminController has [Authorize(Roles = RoleAdmin)] and rejects non-admin access.
+        var authAttr = typeof(AdminController)
+            .GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute), inherit: true)
+            .Cast<Microsoft.AspNetCore.Authorization.AuthorizeAttribute>()
+            .FirstOrDefault();
+        Assert.NotNull(authAttr);
+        Assert.Equal(PupAuthHelper.RoleAdmin, authAttr!.Roles);
+
+        var adminCtrl = new AdminController(env.DbContext, env.UserManager, env.RoleManager, env.WebHostEnvironment);
+        TestEnvironment.AttachHttpContext(adminCtrl, standardUser, isAdmin: false);
+        var adminIndexRes = await adminCtrl.Index();
+        var redirect = Assert.IsType<RedirectToActionResult>(adminIndexRes);
+        Assert.Equal("Index", redirect.ActionName);
+        Assert.Equal("Home", redirect.ControllerName);
+
+        // 2. ProfileController.ToggleModeratorRole forbids non-admin escalation even in Development.
+        var profileCtrl = new ProfileController(env.DbContext, env.UserManager, env.RoleManager, env.WebHostEnvironment);
+        TestEnvironment.AttachHttpContext(profileCtrl, standardUser, isAdmin: false);
+        var toggleRes = await profileCtrl.ToggleModeratorRole();
+        Assert.IsType<ForbidResult>(toggleRes);
+        Assert.False(await env.UserManager.IsInRoleAsync(standardUser, PupAuthHelper.RoleAdmin));
+
+        // 3. Profile view hides the moderator switcher from non-admin users.
+        var profileViewPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "..", "..", "..", "..", "IskoFind", "Views", "Profile", "Index.cshtml"));
+        var profileContent = File.ReadAllText(profileViewPath);
+        Assert.DoesNotContain("Enable Moderator View", profileContent, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LogoAndFaviconAssets_ExistWithTransparentBackground()
+    {
+        var wwwroot = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "..", "..", "..", "..", "IskoFind", "wwwroot"));
+
+        var logoPath = Path.Combine(wwwroot, "images", "hanapp-logo.png");
+        var faviconPngPath = Path.Combine(wwwroot, "images", "hanapp-favicon.png");
+        var faviconIcoPath = Path.Combine(wwwroot, "favicon.ico");
+
+        Assert.True(File.Exists(logoPath));
+        Assert.True(File.Exists(faviconPngPath));
+        Assert.True(File.Exists(faviconIcoPath));
+        Assert.True(new FileInfo(faviconIcoPath).Length > 0);
+
+        using var logo = await Image.LoadAsync<Rgba32>(logoPath);
+        Assert.Equal(0, logo[0, 0].A);
+        Assert.Equal(0, logo[logo.Width - 1, 0].A);
+
+        using var fav = await Image.LoadAsync<Rgba32>(faviconPngPath);
+        Assert.Equal(0, fav[0, 0].A);
+    }
+
+    [Fact]
+    public async Task MessagesController_StartThread_ClaimAndFoundButtons_CreateThreadParticipantsAndClaim_AndReuseExisting()
+    {
+        using var env = new TestEnvironment();
+        var poster = await env.CreateUserAsync("poster.claim@iskolarngbayan.pup.edu.ph", "Poster Student");
+        var actor = await env.CreateUserAsync("actor.claim@iskolarngbayan.pup.edu.ph", "Actor Student");
+
+        var foundItem = new Item
+        {
+            UserId = poster.Id,
+            ItemType = "found",
+            Title = "Found Umbrella",
+            Category = "Personal",
+            Description = "Black umbrella",
+            IdentifyingFeatures = "Wooden handle",
+            Location = "Main Building",
+            DateOccurred = DateTime.UtcNow,
+            Status = "Found",
+            ModerationStatus = "Active"
+        };
+        var lostItem = new Item
+        {
+            UserId = poster.Id,
+            ItemType = "lost",
+            Title = "Lost Calculator",
+            Category = "Electronics",
+            Description = "Scientific calculator",
+            IdentifyingFeatures = "PUP sticker",
+            Location = "CEA",
+            DateOccurred = DateTime.UtcNow,
+            Status = "Lost",
+            ModerationStatus = "Active"
+        };
+        env.DbContext.Items.AddRange(foundItem, lostItem);
+        await env.DbContext.SaveChangesAsync();
+
+        var msgCtrl = new MessagesController(env.DbContext, env.UserManager, env.RoleManager, env.WebHostEnvironment);
+        TestEnvironment.AttachHttpContext(msgCtrl, actor);
+
+        // 1. Click "Claim" on a found item
+        var claimRes = await msgCtrl.StartThread(foundItem.ItemId);
+        var claimRedirect = Assert.IsType<RedirectToActionResult>(claimRes);
+        Assert.Equal("Index", claimRedirect.ActionName);
+        var claimConvId = Assert.IsType<int>(claimRedirect.RouteValues!["id"]);
+
+        var claimConv = await env.DbContext.Conversations
+            .Include(c => c.Participants)
+            .Include(c => c.Claims)
+            .FirstOrDefaultAsync(c => c.ConversationId == claimConvId);
+        Assert.NotNull(claimConv);
+        Assert.Equal(2, claimConv!.Participants.Count);
+        var claimRecord = Assert.Single(claimConv.Claims);
+        Assert.Equal(actor.Id, claimRecord.ClaimantId);
+        Assert.Equal(poster.Id, claimRecord.FinderId);
+
+        // 2. Click "Claim" a second time -> reuses existing thread without creating duplicates
+        var repeatRes = await msgCtrl.StartThread(foundItem.ItemId);
+        var repeatRedirect = Assert.IsType<RedirectToActionResult>(repeatRes);
+        Assert.Equal(claimConvId, Assert.IsType<int>(repeatRedirect.RouteValues!["id"]));
+        Assert.Equal(1, await env.DbContext.Conversations.CountAsync(c => c.ItemId == foundItem.ItemId));
+
+        // 3. Click "Found" on a lost item
+        var foundRes = await msgCtrl.StartThread(lostItem.ItemId);
+        var foundRedirect = Assert.IsType<RedirectToActionResult>(foundRes);
+        Assert.Equal("Index", foundRedirect.ActionName);
+        var foundConvId = Assert.IsType<int>(foundRedirect.RouteValues!["id"]);
+
+        var foundConv = await env.DbContext.Conversations
+            .Include(c => c.Participants)
+            .Include(c => c.Claims)
+            .FirstOrDefaultAsync(c => c.ConversationId == foundConvId);
+        Assert.NotNull(foundConv);
+        Assert.Equal(2, foundConv!.Participants.Count);
+        var foundRecord = Assert.Single(foundConv.Claims);
+        Assert.Equal(poster.Id, foundRecord.ClaimantId);
+        Assert.Equal(actor.Id, foundRecord.FinderId);
     }
 }

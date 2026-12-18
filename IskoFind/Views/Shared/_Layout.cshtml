@@ -4,6 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>@ViewData["Title"] - Hanapp PUP</title>
+    <link rel="icon" type="image/png" href="~/images/hanapp-favicon.png" asp-append-version="true" />
+    <link rel="shortcut icon" href="~/favicon.ico" asp-append-version="true" />
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -57,6 +59,47 @@
                 const t = document.getElementById('mvc-toast');
                 if (t) t.remove();
             }, 3500);
+
+            window.hanappGuardLink = function (el, pendingText) {
+                if (!el) return true;
+                if (el.dataset.hanappPending === '1') {
+                    return false;
+                }
+                el.dataset.hanappPending = '1';
+                el.dataset.hanappOriginalText = el.textContent;
+                el.classList.add('opacity-75', 'pointer-events-none');
+                el.setAttribute('aria-disabled', 'true');
+                if (pendingText) {
+                    el.textContent = pendingText;
+                }
+                return true;
+            };
+
+            window.addEventListener('pageshow', function () {
+                document.querySelectorAll('[data-hanapp-pending="1"]').forEach(function (el) {
+                    el.dataset.hanappPending = '0';
+                    el.classList.remove('opacity-75', 'pointer-events-none');
+                    el.removeAttribute('aria-disabled');
+                    if (el.dataset.hanappOriginalText) {
+                        el.textContent = el.dataset.hanappOriginalText;
+                    }
+                });
+            });
+
+            document.addEventListener('submit', function (e) {
+                const form = e.target;
+                if (!(form instanceof HTMLFormElement)) return;
+                if (form.dataset.hanappSubmitting === '1') {
+                    e.preventDefault();
+                    return;
+                }
+                form.dataset.hanappSubmitting = '1';
+                const btn = form.querySelector('button[type="submit"], input[type="submit"]');
+                if (btn) {
+                    btn.disabled = true;
+                    btn.classList.add('opacity-75', 'cursor-wait');
+                }
+            });
     </script>
 </body>
 </html>

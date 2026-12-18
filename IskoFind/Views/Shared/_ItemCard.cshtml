@@ -131,6 +131,7 @@
             else if (normalizedType == "found")
             {
                 <a asp-controller="Messages" asp-action="StartThread" asp-route-itemId="@Model.ItemId"
+                   onclick="return window.hanappGuardLink ? window.hanappGuardLink(this, 'Opening...') : true;"
                    class="flex-1 min-h-[40px] flex items-center justify-center py-2 text-center rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-white text-xs font-bold shadow-sm transition-colors">
                     Claim
                 </a>
@@ -138,6 +139,7 @@
             else
             {
                 <a asp-controller="Messages" asp-action="StartThread" asp-route-itemId="@Model.ItemId"
+                   onclick="return window.hanappGuardLink ? window.hanappGuardLink(this, 'Opening...') : true;"
                    class="flex-1 min-h-[40px] flex items-center justify-center py-2 text-center rounded-full bg-[#E5B84B] hover:bg-[#f5c718] text-[#1D120C] border-[1.5px] border-[#7A0000] text-xs font-bold shadow-sm transition-colors">
                     Found
                 </a>

@@ -5,6 +5,7 @@ using IskoFind.Services;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace IskoFind.Controllers
 {
@@ -14,17 +15,20 @@ namespace IskoFind.Controllers
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly RoleManager<IdentityRole> _roleManager;
         private readonly IWebHostEnvironment _environment;
+        private readonly ILogger<MessagesController> _logger;
 
         public MessagesController(
             ApplicationDbContext dbContext,
             UserManager<ApplicationUser> userManager,
             RoleManager<IdentityRole> roleManager,
-            IWebHostEnvironment environment)
+            IWebHostEnvironment environment,
+            ILogger<MessagesController>? logger = null)
         {
             _dbContext = dbContext;
             _userManager = userManager;
             _roleManager = roleManager;
             _environment = environment;
+            _logger = logger ?? NullLogger<MessagesController>.Instance;
         }
 
         private Task<ApplicationUser?> GetCurrentUserAsync() =>
@@ -170,6 +174,7 @@ namespace IskoFind.Controllers
             }
 
             var item = await _dbContext.Items
+                .AsNoTracking()
                 .FirstOrDefaultAsync(i => i.ItemId == itemId && !i.IsHidden);
 
             if (item == null)
@@ -203,95 +208,137 @@ namespace IskoFind.Controllers
 
             var isFoundPost = PupAuthHelper.NormalizeItemType(item.ItemType) == "found";
             var actionWord = isFoundPost ? "Claim" : "Found";
-            var now = DateTime.UtcNow;
+            var strategy = _dbContext.Database.CreateExecutionStrategy();
+            var attempt = 0;
 
-            await using var transaction = await _dbContext.Database.BeginTransactionAsync();
             try
             {
-                var conv = new Conversation
+                var targetConversationId = await strategy.ExecuteAsync(async () =>
                 {
-                    ItemId = item.ItemId,
-                    InitiatorId = user.Id,
-                    HandoverStatus = "Awaiting ID Check",
-                    CreatedAt = now,
-                    Participants = new List<ConversationParticipant>
+                    if (attempt++ > 0)
                     {
-                        new()
-                        {
-                            UserId = user.Id,
-                            JoinedAt = now,
-                            LastReadAt = now,
-                            HasUnread = false
-                        },
-                        new()
-                        {
-                            UserId = item.UserId,
-                            JoinedAt = now,
-                            HasUnread = true
-                        }
-                    },
-                    Messages = new List<Message>
-                    {
-                        new()
-                        {
-                            SenderId = null,
-                            IsSystemMessage = true,
-                            MessageContent = $"{actionWord} handover thread opened for '{item.Title}' ({item.Location}). Use 'Verify PUP ID' to confirm official PUP identity before campus meetup.",
-                            SentAt = now
-                        }
+                        _dbContext.ChangeTracker.Clear();
                     }
-                };
 
-                _dbContext.Conversations.Add(conv);
-                await _dbContext.SaveChangesAsync();
+                    var concurrentExisting = await _dbContext.Conversations
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c =>
+                            c.ItemId == itemId &&
+                            (c.InitiatorId == user.Id || c.Participants.Any(p => p.UserId == user.Id)));
 
-                if (item.Status == "Found" || item.Status == "Lost")
+                    if (concurrentExisting != null)
+                    {
+                        return concurrentExisting.ConversationId;
+                    }
+
+                    var trackedItem = await _dbContext.Items
+                        .FirstOrDefaultAsync(i => i.ItemId == itemId && !i.IsHidden);
+
+                    if (trackedItem == null ||
+                        trackedItem.UserId == user.Id ||
+                        trackedItem.Status is "Reunited" or "Successfully Returned" ||
+                        string.Equals(trackedItem.ModerationStatus, "Archived", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return 0;
+                    }
+
+                    var now = DateTime.UtcNow;
+                    await using var transaction = await _dbContext.Database.BeginTransactionAsync();
+
+                    var conv = new Conversation
+                    {
+                        ItemId = trackedItem.ItemId,
+                        InitiatorId = user.Id,
+                        HandoverStatus = "Awaiting ID Check",
+                        CreatedAt = now,
+                        Participants = new List<ConversationParticipant>
+                        {
+                            new()
+                            {
+                                UserId = user.Id,
+                                JoinedAt = now,
+                                LastReadAt = now,
+                                HasUnread = false
+                            },
+                            new()
+                            {
+                                UserId = trackedItem.UserId,
+                                JoinedAt = now,
+                                HasUnread = true
+                            }
+                        },
+                        Messages = new List<Message>
+                        {
+                            new()
+                            {
+                                SenderId = null,
+                                IsSystemMessage = true,
+                                MessageContent = $"{actionWord} handover thread opened for '{trackedItem.Title}' ({trackedItem.Location}). Use 'Verify PUP ID' to confirm official PUP identity before campus meetup.",
+                                SentAt = now
+                            }
+                        }
+                    };
+
+                    _dbContext.Conversations.Add(conv);
+                    await _dbContext.SaveChangesAsync();
+
+                    if (trackedItem.Status == "Found" || trackedItem.Status == "Lost")
+                    {
+                        trackedItem.Status = "Pending Claim";
+                        trackedItem.ModerationStatus = "Pending Verification";
+                        trackedItem.UpdatedAt = now;
+                    }
+
+                    _dbContext.Claims.Add(new Claim
+                    {
+                        ItemId = trackedItem.ItemId,
+                        ClaimantId = isFoundPost ? user.Id : trackedItem.UserId,
+                        FinderId = isFoundPost ? trackedItem.UserId : user.Id,
+                        ConversationId = conv.ConversationId,
+                        Explanation = $"{actionWord} initiated via Hanapp direct chat.",
+                        UniqueDetails = trackedItem.IdentifyingFeatures,
+                        LostDateLocation = $"{trackedItem.DateOccurred:yyyy-MM-dd} at {trackedItem.Location}",
+                        Status = "Pending",
+                        CreatedAt = now
+                    });
+
+                    _dbContext.Notifications.Add(new Notification
+                    {
+                        UserId = trackedItem.UserId,
+                        Type = "Claim",
+                        Title = $"New {actionWord} Inquiry",
+                        Message = $"{user.FullName} started a handover thread for '{trackedItem.Title}'.",
+                        ReferenceType = "Conversation",
+                        ReferenceId = conv.ConversationId,
+                        IsRead = false,
+                        CreatedAt = now
+                    });
+
+                    await _dbContext.SaveChangesAsync();
+                    await transaction.CommitAsync();
+
+                    return conv.ConversationId;
+                });
+
+                if (targetConversationId <= 0)
                 {
-                    item.Status = "Pending Claim";
-                    item.ModerationStatus = "Pending Verification";
-                    item.UpdatedAt = now;
+                    TempData["ToastError"] = "This listing is no longer available for claiming.";
+                    return RedirectToAction("Index", "Home");
                 }
 
-                _dbContext.Claims.Add(new Claim
-                {
-                    ItemId = item.ItemId,
-                    ClaimantId = isFoundPost ? user.Id : item.UserId,
-                    FinderId = isFoundPost ? item.UserId : user.Id,
-                    ConversationId = conv.ConversationId,
-                    Explanation = $"{actionWord} initiated via Hanapp direct chat.",
-                    UniqueDetails = item.IdentifyingFeatures,
-                    LostDateLocation = $"{item.DateOccurred:yyyy-MM-dd} at {item.Location}",
-                    Status = "Pending",
-                    CreatedAt = now
-                });
-
-                _dbContext.Notifications.Add(new Notification
-                {
-                    UserId = item.UserId,
-                    Type = "Claim",
-                    Title = $"New {actionWord} Inquiry",
-                    Message = $"{user.FullName} started a handover thread for '{item.Title}'.",
-                    ReferenceType = "Conversation",
-                    ReferenceId = conv.ConversationId,
-                    IsRead = false,
-                    CreatedAt = now
-                });
-
-                await _dbContext.SaveChangesAsync();
-                await transaction.CommitAsync();
-
                 TempData["ToastSuccess"] = $"{actionWord} chat started! Present or verify PUP ID inside the thread.";
-                return RedirectToAction("Index", new { id = conv.ConversationId });
+                return RedirectToAction("Index", new { id = targetConversationId });
             }
-            catch (DbUpdateException)
+            catch (DbUpdateException ex)
             {
-                await transaction.RollbackAsync();
+                _logger.LogWarning(ex, "DbUpdateException starting {ActionWord} thread for item {ItemId} by user {UserId}.", actionWord, itemId, user.Id);
+                _dbContext.ChangeTracker.Clear();
 
                 var concurrentExisting = await _dbContext.Conversations
                     .AsNoTracking()
                     .FirstOrDefaultAsync(c =>
-                        c.ItemId == item.ItemId &&
-                        c.InitiatorId == user.Id);
+                        c.ItemId == itemId &&
+                        (c.InitiatorId == user.Id || c.Participants.Any(p => p.UserId == user.Id)));
 
                 if (concurrentExisting != null)
                 {
@@ -299,6 +346,12 @@ namespace IskoFind.Controllers
                 }
 
                 TempData["ToastError"] = "Could not start conversation. Please try again.";
+                return RedirectToAction("Index", "Home");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Unexpected error starting {ActionWord} thread for item {ItemId} by user {UserId}.", actionWord, itemId, user.Id);
+                TempData["ToastError"] = "Unable to open the handover chat right now. Please try again.";
                 return RedirectToAction("Index", "Home");
             }
         }
@@ -594,7 +647,6 @@ namespace IskoFind.Controllers
             }
 
             var now = DateTime.UtcNow;
-            await using var transaction = await _dbContext.Database.BeginTransactionAsync();
 
             if (!isCompletion)
             {
@@ -652,7 +704,6 @@ namespace IskoFind.Controllers
             }
 
             await _dbContext.SaveChangesAsync();
-            await transaction.CommitAsync();
             TempData["ToastSuccess"] = $"Handover status updated to {conv.HandoverStatus}!";
             return RedirectToAction("Index", new { id = conv.ConversationId });
         }

@@ -81,7 +81,9 @@ namespace IskoFind.Controllers
                 .AsNoTracking()
                 .Include(i => i.Images)
                 .Include(i => i.User)
-                .Where(i => !i.IsHidden);
+                .Where(i => !i.IsHidden &&
+                            i.Status != "Reunited" &&
+                            i.Status != "Successfully Returned");
 
             if (tab == "lost" || tab == "missing")
             {
@@ -91,10 +93,6 @@ namespace IskoFind.Controllers
             else if (tab == "found")
             {
                 query = query.Where(i => i.ItemType == "found");
-            }
-            else if (tab == "reunited")
-            {
-                query = query.Where(i => i.Status == "Reunited" || i.Status == "Successfully Returned");
             }
             else
             {
@@ -139,15 +137,18 @@ namespace IskoFind.Controllers
                 .AsNoTracking()
                 .Where(i => !i.IsHidden);
 
-            var totalVisibleItemsCount = await visibleItemsBase.CountAsync();
-            var lostItemsCount = await visibleItemsBase
+            var activeItemsBase = visibleItemsBase
+                .Where(i => i.Status != "Reunited" && i.Status != "Successfully Returned");
+
+            var totalVisibleItemsCount = await activeItemsBase.CountAsync();
+            var lostItemsCount = await activeItemsBase
                 .CountAsync(i => i.ItemType == "lost" || i.ItemType == "missing");
-            var foundItemsCount = await visibleItemsBase
+            var foundItemsCount = await activeItemsBase
                 .CountAsync(i => i.ItemType != "lost" && i.ItemType != "missing");
             var reunitedItemsCount = await visibleItemsBase
                 .CountAsync(i => i.Status == "Reunited" || i.Status == "Successfully Returned");
 
-            var recentItems = await visibleItemsBase
+            var recentItems = await activeItemsBase
                 .Include(i => i.Images)
                 .Include(i => i.User)
                 .OrderByDescending(i => i.CreatedAt)

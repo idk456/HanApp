@@ -501,8 +501,6 @@ namespace IskoFind.Controllers
                         return RedirectToAction("Audit");
                     }
 
-                    await using var transaction = await _dbContext.Database.BeginTransactionAsync();
-
                     claim.Status = "Approved";
                     claim.IdVerifiedMatch = true;
                     claim.IsDisputed = false;
@@ -543,13 +541,10 @@ namespace IskoFind.Controllers
                     });
 
                     await _dbContext.SaveChangesAsync();
-                    await transaction.CommitAsync();
                     TempData["ToastSuccess"] = "Claim verified & approved!";
                 }
                 else
                 {
-                    await using var transaction = await _dbContext.Database.BeginTransactionAsync();
-
                     claim.Status = "Rejected";
                     claim.IdVerifiedMatch = false;
                     claim.IsDisputed = false;
@@ -589,7 +584,6 @@ namespace IskoFind.Controllers
                     });
 
                     await _dbContext.SaveChangesAsync();
-                    await transaction.CommitAsync();
                     TempData["ToastSuccess"] = "Claim rejected and item reopened.";
                 }
             }

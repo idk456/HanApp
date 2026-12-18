@@ -28,8 +28,16 @@ builder.Services.AddSession(options =>
         : CookieSecurePolicy.Always;
 });
 
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException("Connection string 'DefaultConnection' not found.");
+
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseSqlServer(
+        connectionString,
+        sqlOptions => sqlOptions.EnableRetryOnFailure(
+            maxRetryCount: 5,
+            maxRetryDelay: TimeSpan.FromSeconds(10),
+            errorNumbersToAdd: null)));
 
 builder.Services.AddIdentityCore<ApplicationUser>(options =>
 {
@@ -335,7 +343,7 @@ var app = builder.Build();
 // Development-only local account seeding
 if (app.Environment.IsDevelopment())
 {
-    await SeedLocalAccountAsync(app.Services, builder.Configuration);
+    await SeedLocalAccountsAsync(app.Services, builder.Configuration);
 }
 if (!app.Environment.IsDevelopment())
 {
@@ -368,21 +376,10 @@ app.MapControllerRoute(
 
 app.Run();
 
-static async Task SeedLocalAccountAsync(
+static async Task SeedLocalAccountsAsync(
     IServiceProvider services,
     IConfiguration configuration)
 {
-    var email = configuration["HanappSeed:Email"];
-    var password = configuration["HanappSeed:Password"];
-    var fullName = configuration["HanappSeed:FullName"];
-
-    // Do nothing if credentials aren't configured.
-    if (string.IsNullOrWhiteSpace(email) ||
-        string.IsNullOrWhiteSpace(password))
-    {
-        return;
-    }
-
     using var scope = services.CreateScope();
 
     var userManager = scope.ServiceProvider
@@ -394,24 +391,70 @@ static async Task SeedLocalAccountAsync(
     // Ensure Student and Admin roles exist.
     await PupAuthHelper.EnsureRolesExistAsync(roleManager);
 
-    // Look for an existing account.
+    var primaryEmail = configuration["HanappSeed:Email"];
+    var primaryPassword = configuration["HanappSeed:Password"];
+    if (!string.IsNullOrWhiteSpace(primaryEmail) &&
+        !string.IsNullOrWhiteSpace(primaryPassword))
+    {
+        var makeAdmin = bool.TryParse(
+            configuration["HanappSeed:MakeAdmin"],
+            out var enabled) && enabled;
+
+        await SeedSingleLocalAccountAsync(
+            userManager,
+            primaryEmail,
+            primaryPassword,
+            configuration["HanappSeed:FullName"],
+            configuration["HanappSeed:StudentNumber"],
+            makeAdmin: makeAdmin);
+    }
+
+    var secondaryEmail = configuration["HanappSeed:SecondaryUser:Email"];
+    var secondaryPassword = configuration["HanappSeed:SecondaryUser:Password"];
+    if (!string.IsNullOrWhiteSpace(secondaryEmail) &&
+        !string.IsNullOrWhiteSpace(secondaryPassword))
+    {
+        await SeedSingleLocalAccountAsync(
+            userManager,
+            secondaryEmail,
+            secondaryPassword,
+            configuration["HanappSeed:SecondaryUser:FullName"],
+            configuration["HanappSeed:SecondaryUser:StudentNumber"],
+            makeAdmin: false);
+    }
+
+    Console.WriteLine("Local account seeding completed.");
+}
+
+static async Task SeedSingleLocalAccountAsync(
+    UserManager<ApplicationUser> userManager,
+    string email,
+    string password,
+    string? fullName,
+    string? studentNumber,
+    bool makeAdmin)
+{
     var user = await userManager.FindByEmailAsync(email);
 
     if (user == null)
     {
+        var resolvedName = string.IsNullOrWhiteSpace(fullName) ? email : fullName.Trim();
         user = new ApplicationUser
         {
             UserName = email,
             Email = email,
             EmailConfirmed = true,
-            FullName = fullName ?? email,
+            FullName = resolvedName,
+            StudentNumber = string.IsNullOrWhiteSpace(studentNumber) ? null : studentNumber.Trim(),
+            Campus = "PUP Sta. Mesa (Main Campus)",
+            College = "Polytechnic University of the Philippines",
+            ProgramYear = "PUP Iskolar",
+            AvatarUrl = $"https://api.dicebear.com/7.x/avataaars/svg?seed={Uri.EscapeDataString(resolvedName)}",
             IsSuspended = false,
             CreatedAt = DateTime.UtcNow
         };
 
-        // Creates the account and hashes the password.
         var result = await userManager.CreateAsync(user, password);
-
         if (!result.Succeeded)
         {
             throw new Exception(string.Join(
@@ -423,10 +466,7 @@ static async Task SeedLocalAccountAsync(
     }
     else if (!await userManager.HasPasswordAsync(user))
     {
-        // Give an existing externally-created account
-        // a local password if it doesn't already have one.
         var result = await userManager.AddPasswordAsync(user, password);
-
         if (!result.Succeeded)
         {
             throw new Exception(string.Join(
@@ -437,13 +477,10 @@ static async Task SeedLocalAccountAsync(
         Console.WriteLine($"Added local password to: {email}");
     }
 
-    // Always ensure the Student role.
-    if (!await userManager.IsInRoleAsync(
-        user, PupAuthHelper.RoleStudent))
+    // Always ensure the standard Student role.
+    if (!await userManager.IsInRoleAsync(user, PupAuthHelper.RoleStudent))
     {
-        var result = await userManager.AddToRoleAsync(
-            user, PupAuthHelper.RoleStudent);
-
+        var result = await userManager.AddToRoleAsync(user, PupAuthHelper.RoleStudent);
         if (!result.Succeeded)
         {
             throw new Exception(string.Join(
@@ -452,18 +489,10 @@ static async Task SeedLocalAccountAsync(
         }
     }
 
-    // Optional development Admin assignment.
-    var makeAdmin = bool.TryParse(
-        configuration["HanappSeed:MakeAdmin"],
-        out var enabled) && enabled;
-
-    if (makeAdmin &&
-        !await userManager.IsInRoleAsync(
-            user, PupAuthHelper.RoleAdmin))
+    var currentlyAdmin = await userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+    if (makeAdmin && !currentlyAdmin)
     {
-        var result = await userManager.AddToRoleAsync(
-            user, PupAuthHelper.RoleAdmin);
-
+        var result = await userManager.AddToRoleAsync(user, PupAuthHelper.RoleAdmin);
         if (!result.Succeeded)
         {
             throw new Exception(string.Join(
@@ -473,6 +502,16 @@ static async Task SeedLocalAccountAsync(
 
         Console.WriteLine($"Granted development Admin role to: {email}");
     }
+    else if (!makeAdmin && currentlyAdmin)
+    {
+        var result = await userManager.RemoveFromRoleAsync(user, PupAuthHelper.RoleAdmin);
+        if (!result.Succeeded)
+        {
+            throw new Exception(string.Join(
+                "; ",
+                result.Errors.Select(e => e.Description)));
+        }
 
-    Console.WriteLine("Local account seeding completed.");
+        Console.WriteLine($"Ensured standard non-moderator permissions for: {email}");
+    }
 }

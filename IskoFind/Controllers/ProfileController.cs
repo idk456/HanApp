@@ -142,18 +142,14 @@ namespace IskoFind.Controllers
             var isModerator = await _userManager.IsInRoleAsync(
                 user, PupAuthHelper.RoleAdmin);
 
-            IdentityResult result;
+            // Standard users must never be able to self-escalate to Admin/Moderator.
+            if (!isModerator)
+            {
+                return Forbid();
+            }
 
-            if (isModerator)
-            {
-                result = await _userManager.RemoveFromRoleAsync(
-                    user, PupAuthHelper.RoleAdmin);
-            }
-            else
-            {
-                result = await _userManager.AddToRoleAsync(
-                    user, PupAuthHelper.RoleAdmin);
-            }
+            var result = await _userManager.RemoveFromRoleAsync(
+                user, PupAuthHelper.RoleAdmin);
 
             if (!result.Succeeded)
             {
@@ -179,9 +175,7 @@ namespace IskoFind.Controllers
                         AllowRefresh = true
                     });
 
-                TempData["ToastSuccess"] = isModerator
-                    ? "Moderator privileges removed."
-                    : "Development moderator privileges granted.";
+                TempData["ToastSuccess"] = "Moderator privileges removed.";
             }
 
             return RedirectToAction(nameof(Index));

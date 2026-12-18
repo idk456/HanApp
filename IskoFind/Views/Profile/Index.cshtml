@@ -73,13 +73,16 @@
                             Campus: <strong class="text-[#7A0000]">@user.Campus</strong>
                         </span>
 
-                        <!-- Prototype Role Switcher to test Admin Moderation views -->
-                        <form asp-controller="Profile" asp-action="ToggleModeratorRole" method="post">
-                            <button type="submit"
-                                    class="px-4 py-1.5 rounded-full border-[1.5px] border-[#7A0000] text-xs font-bold transition-colors cursor-pointer @(isAdmin ? "bg-[#7A0000] text-white" : "bg-white text-[#7A0000] hover:bg-[#E5B84B]/35")">
-                                @(isAdmin ? "Switch to Student View" : "Enable Moderator View")
-                            </button>
-                        </form>
+                        @if (isAdmin)
+                        {
+                            <!-- Moderator Role Switcher (visible only to Admins) -->
+                            <form asp-controller="Profile" asp-action="ToggleModeratorRole" method="post">
+                                <button type="submit"
+                                        class="px-4 py-1.5 rounded-full border-[1.5px] border-[#7A0000] text-xs font-bold transition-colors cursor-pointer bg-[#7A0000] text-white">
+                                    Switch to Student View
+                                </button>
+                            </form>
+                        }
                     </div>
                 </div>
             </div>
